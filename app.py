@@ -1,7 +1,9 @@
+import io
 import re
 from collections import Counter
 
 import streamlit as st
+from pypdf import PdfReader
 
 # ---------- Utilidades de texto ----------
 
@@ -27,13 +29,9 @@ SPANISH_STOPWORDS = {
 def limpiar_texto(texto: str) -> str:
     if not texto:
         return ""
-    # Pasar a minúsculas y quitar caracteres raros
     texto = texto.lower()
-    # Sustituir saltos de línea por espacios
     texto = texto.replace("\n", " ")
-    # Dejar solo letras y números
     texto = re.sub(r"[^a-záéíóúüñ0-9\s]", " ", texto)
-    # Quitar espacios múltiples
     texto = re.sub(r"\s+", " ", texto).strip()
     return texto
 
@@ -48,30 +46,17 @@ def tokenizar(texto: str):
 
 
 def extraer_keywords_oferta(oferta: str, top_n: int = 40):
-    """
-    Extrae posibles palabras clave relevantes de la oferta,
-    filtrando stopwords y tomando las más frecuentes.
-    """
     tokens = tokenizar(oferta)
-    # Pequeño filtro para evitar palabras demasiado cortas
     tokens = [t for t in tokens if len(t) > 3]
     if not tokens:
         return []
 
     freq = Counter(tokens)
-    # Seleccionar las top_n palabras más frecuentes
     keywords = [palabra for palabra, _ in freq.most_common(top_n)]
     return keywords
 
 
 def analizar_cv_vs_oferta(cv_texto: str, oferta_texto: str):
-    """
-    Devuelve:
-    - keywords_oferta: lista de palabras clave
-    - presentes: lista de keywords que aparecen en el CV
-    - ausentes: lista de keywords que NO aparecen en el CV
-    - score: porcentaje de coincidencia 0–100
-    """
     keywords_oferta = extraer_keywords_oferta(oferta_texto)
     tokens_cv = set(tokenizar(cv_texto))
 
@@ -90,11 +75,6 @@ def analizar_cv_vs_oferta(cv_texto: str, oferta_texto: str):
 
 
 def checklist_formato(cv_texto: str):
-    """
-    Check-list muy simple basado en texto.
-    Si el usuario pega el CV en texto plano, asumimos que ya es "legible".
-    Aquí podrías ampliar con más reglas.
-    """
     longitud = len(cv_texto)
 
     recomendaciones = []
@@ -105,20 +85,46 @@ def checklist_formato(cv_texto: str):
     elif longitud > 8000:
         avisos.append("El CV parece muy largo. Intenta resumirlo a 1–2 páginas para que sea más fácil de leer.")
 
-    # Secciones típicas
-    secciones_recomendadas = ["experiencia", "formación", "educación", "idiomas", "habilidades", "skills", "perfil"]
+    secciones_recomendadas = [
+        "experiencia", "formación", "educación", "idiomas",
+        "habilidades", "skills", "perfil"
+    ]
     texto_min = cv_texto.lower()
     secciones_presentes = [s for s in secciones_recomendadas if s in texto_min]
 
     if len(secciones_presentes) < 3:
-        avisos.append("No se detectan muchas secciones típicas (Experiencia, Formación, Idiomas...). Revisa los títulos de sección.")
+        avisos.append(
+            "No se detectan muchas secciones típicas (Experiencia, Formación, Idiomas...). "
+            "Revisa los títulos de sección."
+        )
     else:
-        recomendaciones.append("Se detectan secciones típicas de CV (por ejemplo: {}).".format(", ".join(secciones_presentes)))
+        recomendaciones.append(
+            "Se detectan secciones típicas de CV (por ejemplo: {}).".format(
+                ", ".join(secciones_presentes)
+            )
+        )
 
     return {
         "avisos": avisos,
         "recomendaciones": recomendaciones,
     }
+
+
+def extraer_texto_pdf(file) -> str:
+    """
+    Extrae texto de un PDF subido desde Streamlit (UploadedFile).
+    Devuelve todo el texto concatenado.
+    """
+    try:
+        bytes_data = file.read()
+        reader = PdfReader(io.BytesIO(bytes_data))
+        textos = []
+        for page in reader.pages:
+            page_text = page.extract_text() or ""
+            textos.append(page_text)
+        return "\n".join(textos)
+    except Exception:
+        return ""
 
 
 # ---------- Interfaz Streamlit ----------
@@ -130,18 +136,51 @@ def main():
         layout="wide",
     )
 
+    if "cv_texto" not in st.session_state:
+        st.session_state["cv_texto"] = ""
+
     st.title("📄 ATS CV Analyzer (MVP)")
     st.write(
         "Herramienta sencilla para comprobar cómo de bien se alinea tu CV con una oferta "
         "de trabajo y si cumple buenas prácticas básicas para filtros ATS."
     )
 
-    st.markdown("### 1. Pega tu CV en texto")
-    cv_texto = st.text_area(
-        "Copiar y pegar contenido de tu CV (texto plano).",
-        height=260,
-        placeholder="Ejemplo: Perfil profesional, experiencia, formación, habilidades...",
-    )
+    st.markdown("### 1. Sube tu CV (PDF) o pégalo en texto")
+
+    col_cv1, col_cv2 = st.columns(2)
+
+    with col_cv1:
+        cv_file = st.file_uploader(
+            "Sube tu CV en formato PDF",
+            type=["pdf"],
+            help="Idealmente un PDF de texto (no escaneado en imagen)."
+        )
+
+        if cv_file is not None:
+            if st.button("📥 Leer texto del PDF"):
+                with st.spinner("Extrayendo texto del PDF..."):
+                    texto_extraido = extraer_texto_pdf(cv_file)
+                if texto_extraido.strip():
+                    st.success(
+                        "Texto extraído correctamente. "
+                        "Revisa y edita si es necesario en el cuadro de la derecha."
+                    )
+                    st.session_state["cv_texto"] = texto_extraido
+                else:
+                    st.error(
+                        "No se ha podido extraer texto del PDF. "
+                        "Es posible que sea un PDF escaneado como imagen."
+                    )
+
+    with col_cv2:
+        cv_texto = st.text_area(
+            "O pega aquí el contenido de tu CV (texto plano).",
+            height=260,
+            value=st.session_state.get("cv_texto", ""),
+            placeholder="Ejemplo: Perfil profesional, experiencia, formación, habilidades...",
+        )
+        # Actualizar sesión si la persona edita manualmente
+        st.session_state["cv_texto"] = cv_texto
 
     st.markdown("### 2. Pega la oferta de trabajo")
     oferta_texto = st.text_area(
@@ -161,7 +200,6 @@ def main():
             resultado_match = analizar_cv_vs_oferta(cv_texto, oferta_texto)
             resultado_formato = checklist_formato(cv_texto)
 
-        # --- Resultados principales ---
         st.markdown("## Resultado de coincidencia con la oferta")
 
         col1, col2 = st.columns(2)
@@ -188,7 +226,6 @@ def main():
         else:
             st.success("Todas las palabras clave más frecuentes de la oferta aparecen en tu CV. ¡Buen trabajo!")
 
-        # --- Check-list de formato ---
         st.markdown("## Checklist básico de formato ATS-friendly")
 
         if resultado_formato["avisos"]:
